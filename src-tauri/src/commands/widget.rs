@@ -9,7 +9,7 @@ use crate::{
         services::copy_custom_assets_dir,
         utils::{
             attach_window_events, ensure_window_position_bounds, get_existing_keys,
-            get_wallpaper_preview,
+            get_wallpaper_preview, prevent_minimize,
         },
     },
     get_custom_server_port,
@@ -264,6 +264,7 @@ pub async fn create_widget_window(app: tauri::AppHandle, path: String, is_previe
             new_window.set_always_on_bottom(true).unwrap();
         }
         attach_window_events(new_window.clone(), clean_path);
+        prevent_minimize(&new_window, &app);
     } else {
         let label = label.clone();
         let app = app.clone();

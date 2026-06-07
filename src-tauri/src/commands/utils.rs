@@ -215,10 +215,7 @@ pub fn attach_window_events(new_window: tauri::WebviewWindow, clean_path: String
                         save_window_state(&window_clone, path);
                     }
                 });
-                // hack to keep widget unminimized
-                if new_window.is_minimized().unwrap() {
-                    new_window.unminimize().unwrap();
-                }
+
             }
             tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed => {
                 fired.call_once(|| {
@@ -232,6 +229,73 @@ pub fn attach_window_events(new_window: tauri::WebviewWindow, clean_path: String
             _ => {}
         };
     });
+}
+
+pub fn prevent_minimize(window: &tauri::WebviewWindow, _app: &tauri::AppHandle) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    use windows::Win32::Foundation::{HWND, LRESULT, LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CallWindowProcW, GetWindowLongPtrW, SetWindowLongPtrW, WINDOWPOS,
+        GWLP_WNDPROC, SC_MINIMIZE, SWP_HIDEWINDOW, SWP_NOZORDER,
+        WM_SYSCOMMAND, WM_WINDOWPOSCHANGING,
+    };
+
+    static ORIG_PROCS: Mutex<Option<HashMap<isize, isize>>> = Mutex::new(None);
+
+    let hwnd = match window.window_handle() {
+        Ok(handle) => match handle.as_raw() {
+            RawWindowHandle::Win32(wh) => HWND(wh.hwnd.get() as *mut std::ffi::c_void),
+            _ => return,
+        },
+        Err(_) => return,
+    };
+
+    unsafe extern "system" fn sub_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        if msg == WM_WINDOWPOSCHANGING {
+            let wp = &mut *(lparam.0 as *mut WINDOWPOS);
+            if wp.flags.0 & SWP_HIDEWINDOW.0 != 0 {
+                wp.flags.0 &= !SWP_HIDEWINDOW.0;
+                wp.flags.0 |= SWP_NOZORDER.0;
+                return LRESULT(0);
+            }
+        }
+        if msg == WM_SYSCOMMAND && wparam.0 as u32 == SC_MINIMIZE {
+            return LRESULT(0);
+        }
+        let orig = ORIG_PROCS
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|m| m.get(&(hwnd.0 as isize)).copied())
+            .unwrap_or(0);
+        if orig != 0 {
+            CallWindowProcW(std::mem::transmute(orig), hwnd, msg, wparam, lparam)
+        } else {
+            LRESULT(0)
+        }
+    }
+
+    let original_proc = unsafe { GetWindowLongPtrW(hwnd, GWLP_WNDPROC) };
+    ORIG_PROCS
+        .lock()
+        .unwrap()
+        .get_or_insert_with(HashMap::new)
+        .insert(hwnd.0 as isize, original_proc);
+
+    unsafe {
+        SetWindowLongPtrW(
+            hwnd,
+            GWLP_WNDPROC,
+            sub_proc as *const std::ffi::c_void as isize,
+        );
+    }
 }
 
 pub fn compare_if_no_thumb(bytes: &[u8]) -> bool {
